@@ -13,7 +13,7 @@ CAMERA_SOURCE = 1          # 0 = cámara integrada; 1, 2, ruta de vídeo o URL R
 VEHICLE_CLASSES = [2, 7]
 # True = detecta TODAS las clases y muestra su nombre, para ver qué "cree" YOLO que son los coches de juguete
 DEBUG_ALL_CLASSES = False
-CONF = 0.15                # los coches de juguete dan confianza baja; sube si hay falsos positivos
+CONF = 0.3                # los coches de juguete dan confianza baja; sube si hay falsos positivos
 IMGSZ = 640                # resolución de inferencia: 640 para probar en el portátil; 320 solo si la Pi no llega
 # Recorte (x1, y1, x2, y2) normalizado 0-1: la inferencia se hace solo sobre esa zona, así el coche
 # ocupa más píxeles para el modelo. None = frame completo. Ajústalo a la zona donde pasan los coches.
@@ -135,7 +135,7 @@ class CarDetector(threading.Thread):
         return None
 
     def _load_model(self):
-        model = YOLO("yolov8n.pt")
+        model = YOLO("yolov5n.pt")
         if USE_NCNN:
             path = model.export(format="ncnn", imgsz=IMGSZ)
             model = YOLO(path)
