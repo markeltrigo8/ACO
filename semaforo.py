@@ -33,6 +33,7 @@ COCHE_ACTIVE_HIGH = False    # ánodo común -> se enciende con 0
 PEATON_ACTIVE_HIGH = True
 PULSADOR_PULL_UP = False     # False = resistencia pull-down externa 
 
+
 # ----------------------------------------------------------------------
 # Tiempos 
 # ----------------------------------------------------------------------
