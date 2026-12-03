@@ -9,7 +9,6 @@ import visor_wc
 
 GPIO_PULSADOR_A = 88 # Hay q cambiarlos
 GPIO_LED_V_A = 1 # Hay q cambiarlos
-GPIO_LED_A_A = 2 # Hay q cambiarlos
 GPIO_LED_R_A = 3 # Hay q cambiarlos
 GPIO_LED_PV_A = 2 # Hay que cambiar los numeros
 GPIO_LED_PR_A = 2 # Hay que cambiar los numeros
@@ -18,7 +17,6 @@ GPIO_LED_PR_A = 2 # Hay que cambiar los numeros
 
 GPIO_PULSADOR_B = 88 # Hay q cambiarlos
 GPIO_LED_V_B = 1 # Hay q cambiarlos
-GPIO_LED_A_B = 2 # Hay q cambiarlos
 GPIO_LED_R_B = 3 # Hay q cambiarlos
 GPIO_LED_PV_B = 2 # Hay que cambiar los numeros
 GPIO_LED_PR_B = 2 # Hay que cambiar los numeros
@@ -84,8 +82,6 @@ def main():
     pulsador_b = Button(GPIO_PULSADOR_B, pull_up=False, bounce_time=None)
     led_verde_a = LED(GPIO_LED_V_A)
     led_verde_b = LED(GPIO_LED_V_B)
-    led_amarillo_a = LED(GPIO_LED_A_A)
-    led_amarillo_b = LED(GPIO_LED_A_B)
     led_rojo_a = LED(GPIO_LED_R_A)
     led_rojo_b = LED(GPIO_LED_R_B)
 
@@ -95,8 +91,8 @@ def main():
     cola = Queue()
     terminar = Event()
 
-    LEDs_A = [led_verde_a, led_amarillo_a, led_rojo_a]
-    LEDs_B = [led_verde_b, led_amarillo_b, led_rojo_b]
+    LEDs_A = [led_verde_a, led_rojo_a]
+    LEDs_B = [led_verde_b, led_rojo_b]
     sensores = [
         ("PULSADOR", "A", pulsador_a),
         ("PULSADOR", "B", pulsador_b),

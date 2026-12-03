@@ -5,10 +5,12 @@ from collections import deque
 import cv2
 from ultralytics import YOLO
 
+import os
+
 # ----------------------------------------------------------------------
 # Configuración
 # ----------------------------------------------------------------------
-CAMERA_SOURCE = 1          # 0 = cámara integrada; 1, 2, ruta de vídeo o URL RTSP
+CAMERA_SOURCE = 0          # 0 = cámara integrada; 1, 2, ruta de vídeo o URL RTSP
 # Clases COCO que cuentan como "coche": 2 = car, 7 = truck (las pickups de juguete suelen salir como truck)
 VEHICLE_CLASSES = [2, 7]
 # True = detecta TODAS las clases y muestra su nombre, para ver qué "cree" YOLO que son los coches de juguete
@@ -36,7 +38,7 @@ ABSENT_AFTER = 1.0         # segundos sin verlo para pasar a ausente (sube a 2.0
 # Para exportar a NCNN en la Pi (más rápido): pon True una vez y se reutiliza
 USE_NCNN = False
 
-SHOW_WINDOW = True         # False si ejecutas sin pantalla; el estado se sigue publicando
+SHOW_WINDOW = bool(os.environ.get("DISPLAY"))   # sin pantalla -> False, con pantalla -> True
 
 
 # ----------------------------------------------------------------------
