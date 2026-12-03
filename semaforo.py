@@ -18,16 +18,16 @@ from gpiozero import LED, Button
 # LEDs y Pulsadores
 # ----------------------------------------------------------------------
 # Semáforo de coches: LED RG de ánodo común
-GPIO_LED_R_A, GPIO_LED_V_A = 17, 27      # coches lado A
-GPIO_LED_R_B, GPIO_LED_V_B = 5, 6        # coches lado B
+GPIO_LED_R_A, GPIO_LED_V_A = 26, 24      # coches lado A
+GPIO_LED_R_B, GPIO_LED_V_B = 6, 23        # coches lado B
 
 # Semáforo de peatones: LEDs normales 
-GPIO_LED_PR_A, GPIO_LED_PV_A = 22, 23    # peatones lado A
-GPIO_LED_PR_B, GPIO_LED_PV_B = 13, 19    # peatones lado B
+GPIO_LED_PR_A, GPIO_LED_PV_A = 27, 22    # peatones lado A
+GPIO_LED_PR_B, GPIO_LED_PV_B = 16, 5     # peatones lado B
 
 # Pulsadores de peatones 
-GPIO_PULSADOR_A = 24
-GPIO_PULSADOR_B = 26
+GPIO_PULSADOR_A = 17
+GPIO_PULSADOR_B = 25
 
 COCHE_ACTIVE_HIGH = False    # ánodo común -> se enciende con 0
 PEATON_ACTIVE_HIGH = True
