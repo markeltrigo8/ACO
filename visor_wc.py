@@ -1,3 +1,4 @@
+import json
 import threading
 import time
 from collections import deque
@@ -39,6 +40,43 @@ ABSENT_AFTER = 1.0         # segundos sin verlo para pasar a ausente (sube a 2.0
 USE_NCNN = False
 
 SHOW_WINDOW = bool(os.environ.get("DISPLAY"))   # sin pantalla -> False, con pantalla -> True
+
+# MQTT: publica lo que ve la cámara (con cajas y zonas dibujadas) para verlo desde otro equipo
+MQTT_ENABLED = True
+MQTT_HOST = "localhost"            # donde corre Mosquitto (si es la propia Pi, "localhost")
+MQTT_PORT = 1883
+TOPIC_CAMARA = "semaforo/camara"   # JPEG binario
+TOPIC_ESTADO = "semaforo/estado"   # JSON {"A": true, "B": false}, retenido
+PUBLISH_WIDTH = 640                # ancho máximo del frame publicado
+JPEG_QUALITY = 60                  # 40-80: menos = menos ancho de banda
+
+
+# ----------------------------------------------------------------------
+# MQTT
+# ----------------------------------------------------------------------
+class MqttPublisher:
+    """Publica frames y estado. No bloquea si el broker no está disponible."""
+
+    def __init__(self):
+        import paho.mqtt.client as mqtt
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        self.client.connect_async(MQTT_HOST, MQTT_PORT)   # reintenta solo en segundo plano
+        self.client.loop_start()
+
+    def frame(self, frame):
+        h, w = frame.shape[:2]
+        if w > PUBLISH_WIDTH:
+            frame = cv2.resize(frame, (PUBLISH_WIDTH, int(h * PUBLISH_WIDTH / w)))
+        ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+        if ok:
+            self.client.publish(TOPIC_CAMARA, jpg.tobytes(), qos=0)
+
+    def estado(self, state):
+        self.client.publish(TOPIC_ESTADO, json.dumps(state), qos=0, retain=True)
+
+    def close(self):
+        self.client.loop_stop()
+        self.client.disconnect()
 
 
 # ----------------------------------------------------------------------
@@ -150,6 +188,13 @@ class CarDetector(threading.Thread):
             raise RuntimeError("No se pudo abrir la cámara.")
         reader.start()
 
+        publisher = None
+        if MQTT_ENABLED:
+            try:
+                publisher = MqttPublisher()
+            except Exception as e:   # p. ej. paho-mqtt no instalado: el detector sigue sin MQTT
+                print(f"MQTT desactivado: {e}")
+
         period = 1.0 / TARGET_FPS
         try:
             while not self._stop_event.is_set():
@@ -199,9 +244,14 @@ class CarDetector(threading.Thread):
                     self._state = new_state
                 if changed and self.state_queue is not None:
                     self.state_queue.put(dict(new_state))
+                if changed and publisher:
+                    publisher.estado(new_state)
 
-                if SHOW_WINDOW:
+                if SHOW_WINDOW or publisher:
                     self._draw(frame, boxes_drawn, new_state, w, h)
+                if publisher:
+                    publisher.frame(frame)
+                if SHOW_WINDOW:
                     cv2.imshow("Detector de coches", frame)
                     if cv2.waitKey(1) & 0xFF == ord("q"):
                         self.stop()
@@ -212,6 +262,8 @@ class CarDetector(threading.Thread):
                     time.sleep(sleep)
         finally:
             reader.stop()
+            if publisher:
+                publisher.close()
             if SHOW_WINDOW:
                 cv2.destroyAllWindows()
 

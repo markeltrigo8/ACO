@@ -1,41 +1,36 @@
 """Cruce de semáforos con Raspberry Pi.
 
 Uso:
-    python semaforo.py          # Raspberry Pi real: GPIO + cámara (visor_wc.CarDetector)
-    python semaforo.py --sim    # Portátil: pines simulados y coches/pulsadores por teclado
-                                #   a / b   -> alterna coche en el lado A / B
-                                #   pa / pb -> pulsa el pulsador de peatones A / B
+    python semaforo.py   # GPIO + cámara (visor_wc.CarDetector)
 """
-import sys
 import time
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
 
 from gpiozero import LED, Button
 
+import visor_wc
 
 # ----------------------------------------------------------------------
-# LEDs y Pulsadores
+# Pines (BCM). >>> CÁMBIALOS por los de tu montaje <<<
 # ----------------------------------------------------------------------
-# Semáforo de coches: LED RG de ánodo común
-GPIO_LED_R_A, GPIO_LED_V_A = 26, 24      # coches lado A
-GPIO_LED_R_B, GPIO_LED_V_B = 6, 23        # coches lado B
-
-# Semáforo de peatones: LEDs normales 
-GPIO_LED_PR_A, GPIO_LED_PV_A = 27, 22    # peatones lado A
-GPIO_LED_PR_B, GPIO_LED_PV_B = 16, 5     # peatones lado B
-
-# Pulsadores de peatones 
-GPIO_PULSADOR_A = 17
-GPIO_PULSADOR_B = 25
+# Semáforo de coches = un LED RGB de ánodo común: se enciende con 0 (active_high=False)
+#   verde = verde ON, rojo OFF | rojo = rojo ON, verde OFF | amarillo = ambos ON
+GPIO_LED_R_A, GPIO_LED_V_A = 17, 27      # coches lado A
+GPIO_LED_R_B, GPIO_LED_V_B = 5, 6        # coches lado B
+# Semáforo de peatones: LEDs normales (se enciende con 1)
+GPIO_LED_PR_A, GPIO_LED_PV_A = 22, 23    # peatones lado A
+GPIO_LED_PR_B, GPIO_LED_PV_B = 13, 19    # peatones lado B
+# Pulsadores de peatones (uno por lado)
+GPIO_PULSADOR_A = 24
+GPIO_PULSADOR_B = 26
 
 COCHE_ACTIVE_HIGH = False    # ánodo común -> se enciende con 0
 PEATON_ACTIVE_HIGH = True
-PULSADOR_PULL_UP = False     # False = resistencia pull-down externa 
-
+PULSADOR_PULL_UP = False     # False = resistencia pull-down externa (como en tu borrador)
 
 # ----------------------------------------------------------------------
-# Tiempos 
+# Tiempos (segundos)
 # ----------------------------------------------------------------------
 VERDE_S = 30           # duración del verde con tráfico normal
 MIN_VERDE_S = 5        # un verde nunca dura menos de esto
@@ -64,6 +59,7 @@ class Semaforo:
     PEATON = {"verde": (False, True), "rojo": (True, False)}
 
     def __init__(self, coches, peatones):
+        # coches / peatones = {"A": {"rojo": LED, "verde": LED}, "B": {...}}
         self.coches = coches
         self.peatones = peatones
         self.lock = Lock()
@@ -131,37 +127,6 @@ def vigilante(sem, terminar):
             sem.forzar_seguro("conflicto de verdes")
         elif time.monotonic() - sem.latido > TIMEOUT_LATIDO_S:
             sem.forzar_seguro("el control no responde")
-
-
-# ----------------------------------------------------------------------
-# Detector simulado (para probar en el portátil sin cámara)
-# ----------------------------------------------------------------------
-class DetectorSimulado(Thread):
-    def __init__(self, cola):
-        super().__init__(daemon=True)
-        self.cola = cola
-        self._lock = Lock()
-        self._estado = {"A": False, "B": False}
-
-    def get_state(self):
-        with self._lock:
-            return dict(self._estado)
-
-    def stop(self):
-        pass
-
-    def run(self):
-        print(__doc__)
-        for linea in sys.stdin:
-            cmd = linea.strip().lower()
-            if cmd in ("a", "b"):
-                lado = cmd.upper()
-                with self._lock:
-                    self._estado[lado] = not self._estado[lado]
-                    log(f"[sim] coche {lado}: {'SÍ' if self._estado[lado] else 'no'}")
-            elif cmd in ("pa", "pb"):
-                self.cola.put(("PULSADOR", cmd[1].upper(), time.monotonic()))
-        Event().wait()   # stdin cerrado: el hilo sigue vivo con el último estado
 
 
 # ----------------------------------------------------------------------
@@ -272,12 +237,6 @@ def ciclo(sem, detector, cola, terminar):
 # Main
 # ----------------------------------------------------------------------
 def main():
-    sim = "--sim" in sys.argv
-    if sim:
-        from gpiozero import Device
-        from gpiozero.pins.mock import MockFactory
-        Device.pin_factory = MockFactory()
-
     cola = Queue()
     terminar = Event()
 
@@ -304,11 +263,7 @@ def main():
 
     sem = Semaforo(coches, peatones)
 
-    if sim:
-        detector = DetectorSimulado(cola)
-    else:
-        import visor_wc   # import tardío: en --sim no hace falta ultralytics/cv2
-        detector = visor_wc.CarDetector()
+    detector = visor_wc.CarDetector()
     detector.start()
 
     hilo_vigilante = Thread(target=vigilante, args=(sem, terminar),
