@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panel del semáforo</title>
+<style>
+  :root {
+    --bg: #14181c; --panel: #1d2329; --linea: #2f3943; --texto: #e6ebef; --tenue: #8a97a3;
+    --rojo: #e5484d; --ambar: #f5a524; --verde: #3ecf8e; --apagado: #2a323a; --aviso: #4aa3ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--texto);
+         font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; justify-content: space-between; align-items: center;
+           padding: 14px 20px; border-bottom: 1px solid var(--linea); }
+  h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  #conexion { font-size: 13px; color: var(--tenue); }
+  #conexion.ok { color: var(--verde); }
+  main { display: grid; gap: 16px; padding: 16px 20px;
+         grid-template-columns: 1fr 2fr 1fr; align-items: start; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--linea); border-radius: 8px; padding: 14px; }
+  h2 { font-size: 15px; margin: 0 0 10px; font-weight: 600; }
+  .lado h2 { display: flex; justify-content: space-between; }
+  .fila { display: flex; align-items: center; justify-content: space-between;
+          padding: 8px 0; border-top: 1px solid var(--linea); }
+  .fila:first-of-type { border-top: 0; }
+  .luces { display: flex; gap: 6px; }
+  .luz { width: 16px; height: 16px; border-radius: 50%; background: var(--apagado); }
+  .luz.rojo.on { background: var(--rojo); box-shadow: 0 0 8px var(--rojo); }
+  .luz.amarillo.on { background: var(--ambar); box-shadow: 0 0 8px var(--ambar); }
+  .luz.verde.on { background: var(--verde); box-shadow: 0 0 8px var(--verde); }
+  .badge { padding: 2px 10px; border-radius: 12px; font-size: 13px;
+           background: var(--apagado); color: var(--tenue); }
+  .badge.si { background: var(--ambar); color: #1a1200; font-weight: 600; }
+  #camara { width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 6px;
+            object-fit: contain; display: block; }
+  #sinCamara { color: var(--tenue); font-size: 13px; margin-top: 6px; }
+  #log { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto;
+         font: 13px/1.5 Consolas, monospace; color: var(--tenue); }
+  #log li { padding: 2px 0; border-top: 1px solid var(--linea); }
+  #log li:first-child { border-top: 0; color: var(--texto); }
+  .ancho { grid-column: 1 / -1; }
+  .destello { animation: destello .8s ease-out; }
+  @keyframes destello { from { background: var(--aviso); } to { background: var(--apagado); } }
+  @media (prefers-reduced-motion: reduce) { .destello { animation: none; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Cruce de semáforos</h1>
+  <span id="conexion">Conectando con Mosquitto…</span>
+</header>
+
+<main>
+  <section class="lado" id="ladoA">
+    <h2>Lado A</h2>
+    <div class="fila"><span>Coche detectado</span><span class="badge" data-k="coche">libre</span></div>
+    <div class="fila"><span>Semáforo coches</span><span class="luces" data-k="sc"></span></div>
+    <div class="fila"><span>Semáforo peatones</span><span class="luces" data-k="sp"></span></div>
+    <div class="fila"><span>Pulsaciones</span><span class="badge" data-k="pulsaciones">0</span></div>
+  </section>
+
+  <section>
+    <h2>Cámara</h2>
+    <img id="camara" alt="Imagen de la cámara con las zonas A y B">
+    <div id="sinCamara">Esperando imagen en el tema semaforo/camara…</div>
+  </section>
+
+  <section class="lado" id="ladoB">
+    <h2>Lado B</h2>
+    <div class="fila"><span>Coche detectado</span><span class="badge" data-k="coche">libre</span></div>
+    <div class="fila"><span>Semáforo coches</span><span class="luces" data-k="sc"></span></div>
+    <div class="fila"><span>Semáforo peatones</span><span class="luces" data-k="sp"></span></div>
+    <div class="fila"><span>Pulsaciones</span><span class="badge" data-k="pulsaciones">0</span></div>
+  </section>
+
+  <section class="ancho">
+    <h2>Eventos</h2>
+    <ul id="log"></ul>
+  </section>
+</main>
+
+<script src="mqtt.min.js"></script>
+<script>
+  // Broker: misma máquina que sirve la página, o ?host=IP_DE_LA_RASPBERRY
+  const params = new URLSearchParams(location.search);
+  const HOST = params.get("host") || location.hostname || "localhost";
+  const WS_PORT = params.get("port") || 9001;
+
+  const T = {
+    camara: "semaforo/camara", estado: "semaforo/estado", semaforos: "semaforo/semaforos",
+    pulsador: "semaforo/pulsador", log: "semaforo/log",
+  };
+
+  const $ = (lado, k) => document.querySelector(`#lado${lado} [data-k="${k}"]`);
+  const pulsaciones = { A: 0, B: 0 };
+
+  // Luces: 3 para coches, 2 para peatones
+  const COLORES = { sc: ["rojo", "amarillo", "verde"], sp: ["rojo", "verde"] };
+  for (const lado of ["A", "B"]) {
+    for (const k of ["sc", "sp"]) {
+      $(lado, k).innerHTML = COLORES[k].map(c => `<span class="luz ${c}" data-c="${c}"></span>`).join("");
+    }
+  }
+  function pintarLuces(lado, k, color) {
+    $(lado, k).querySelectorAll(".luz").forEach(l => l.classList.toggle("on", l.dataset.c === color));
+  }
+
+  function añadirLog(texto) {
+    const li = document.createElement("li");
+    li.textContent = texto;
+    const ul = document.getElementById("log");
+    ul.prepend(li);
+    while (ul.children.length > 60) ul.lastChild.remove();
+  }
+
+  const client = mqtt.connect(`ws://${HOST}:${WS_PORT}`, { reconnectPeriod: 2000 });
+  const estadoConexion = document.getElementById("conexion");
+
+  client.on("connect", () => {
+    estadoConexion.textContent = `Conectado a ${HOST}:${WS_PORT}`;
+    estadoConexion.classList.add("ok");
+    client.subscribe(Object.values(T));
+  });
+  client.on("close", () => {
+    estadoConexion.textContent = "Sin conexión con Mosquitto, reintentando…";
+    estadoConexion.classList.remove("ok");
+  });
+
+  let urlAnterior = null;
+  client.on("message", (topic, payload) => {
+    if (topic === T.camara) {
+      const url = URL.createObjectURL(new Blob([payload], { type: "image/jpeg" }));
+      document.getElementById("camara").src = url;
+      document.getElementById("sinCamara").hidden = true;
+      if (urlAnterior) URL.revokeObjectURL(urlAnterior);
+      urlAnterior = url;
+    } else if (topic === T.estado) {            // {"A": true, "B": false}
+      const e = JSON.parse(payload.toString());
+      for (const lado of ["A", "B"]) {
+        const b = $(lado, "coche");
+        b.textContent = e[lado] ? "COCHE" : "libre";
+        b.classList.toggle("si", !!e[lado]);
+      }
+    } else if (topic === T.semaforos) {         // {"coches": {...}, "peatones": {...}}
+      const s = JSON.parse(payload.toString());
+      for (const lado of ["A", "B"]) {
+        pintarLuces(lado, "sc", s.coches[lado]);
+        pintarLuces(lado, "sp", s.peatones[lado]);
+      }
+    } else if (topic === T.pulsador) {          // {"lado": "A"}
+      const { lado } = JSON.parse(payload.toString());
+      pulsaciones[lado]++;
+      const b = $(lado, "pulsaciones");
+      b.textContent = pulsaciones[lado];
+      b.classList.remove("destello"); void b.offsetWidth; b.classList.add("destello");
+    } else if (topic === T.log) {
+      añadirLog(payload.toString());
+    }
+  });
+</script>
+</body>
+</html>

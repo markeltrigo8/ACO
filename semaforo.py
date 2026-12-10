@@ -1,8 +1,14 @@
 """Cruce de semáforos con Raspberry Pi.
 
 Uso:
-    python semaforo.py   # GPIO + cámara (visor_wc.CarDetector)
+    python semaforo.py   # GPIO + cámara (visor_wc.CarDetector) + publicación MQTT
+
+Temas MQTT que publica este archivo (el detector publica semaforo/camara y semaforo/estado):
+    semaforo/semaforos  JSON retenido {"coches": {"A": "verde", ...}, "peatones": {...}}
+    semaforo/pulsador   JSON {"lado": "A"} en cada pulsación
+    semaforo/log        texto, el mismo que sale por pantalla
 """
+import json
 import time
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
@@ -38,10 +44,53 @@ AMARILLO_S = 2
 TODO_ROJO_S = 1        # margen con los dos lados en rojo
 TIMEOUT_LATIDO_S = 3   # si el control no da señales de vida, modo seguro
 
+# ----------------------------------------------------------------------
+# MQTT (Mosquitto en la propia Pi)
+# ----------------------------------------------------------------------
+MQTT_HOST = "localhost"
+MQTT_PORT = 1883
+TOPIC_SEMAFOROS = "semaforo/semaforos"
+TOPIC_PULSADOR = "semaforo/pulsador"
+TOPIC_LOG = "semaforo/log"
+
+_bus = None
+
+
+def iniciar_mqtt():
+    """Conecta con Mosquitto en segundo plano. Si falla, el cruce sigue funcionando sin web."""
+    global _bus
+    try:
+        import paho.mqtt.client as mqtt
+        _bus = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        _bus.connect_async(MQTT_HOST, MQTT_PORT)   # reintenta solo si el broker no está
+        _bus.loop_start()
+    except Exception as e:
+        _bus = None
+        print(f"MQTT desactivado: {e}", flush=True)
+
+
+def cerrar_mqtt():
+    if _bus is not None:
+        _bus.loop_stop()
+        _bus.disconnect()
+
+
+def publicar(tema, valor, retain=False):
+    """Publica sin bloquear nunca el control del semáforo."""
+    if _bus is None:
+        return
+    try:
+        payload = valor if isinstance(valor, str) else json.dumps(valor)
+        _bus.publish(tema, payload, qos=0, retain=retain)
+    except Exception:
+        pass
+
 
 def log(msg):
-    """Salida por pantalla. Aquí se podrá publicar también por MQTT (visor web)."""
-    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+    """Salida por pantalla y por MQTT (la web la muestra en 'Eventos')."""
+    linea = f"[{time.strftime('%H:%M:%S')}] {msg}"
+    print(linea, flush=True)
+    publicar(TOPIC_LOG, linea)
 
 
 def otro_lado(lado):
@@ -78,6 +127,10 @@ class Semaforo:
         return (f"Coches A:{c['A']:<8} B:{c['B']:<8} | "
                 f"Peatones A:{p['A']:<5} B:{p['B']:<5}")
 
+    def _snapshot(self):
+        """Copia del estado para publicarlo fuera del lock (llamar con el lock cogido)."""
+        return {"coches": dict(self.estado_coche), "peatones": dict(self.estado_peaton)}
+
     def poner_coche(self, lado, color):
         with self.lock:
             if self.modo_seguro:
@@ -85,6 +138,8 @@ class Semaforo:
             self._aplicar(self.coches[lado], *self.COCHE[color])
             self.estado_coche[lado] = color
             resumen = self._resumen()
+            snap = self._snapshot()
+        publicar(TOPIC_SEMAFOROS, snap, retain=True)
         log(resumen)
 
     def poner_peaton(self, lado, color):
@@ -94,6 +149,8 @@ class Semaforo:
             self._aplicar(self.peatones[lado], *self.PEATON[color])
             self.estado_peaton[lado] = color
             resumen = self._resumen()
+            snap = self._snapshot()
+        publicar(TOPIC_SEMAFOROS, snap, retain=True)
         log(resumen)
 
     def hay_conflicto(self):
@@ -115,6 +172,8 @@ class Semaforo:
                 self._aplicar(self.peatones[l], *self.PEATON["rojo"])
                 self.estado_coche[l] = "rojo"
                 self.estado_peaton[l] = "rojo"
+            snap = self._snapshot()
+        publicar(TOPIC_SEMAFOROS, snap, retain=True)
         log(f"!!! MODO SEGURO ({motivo}): todo en rojo")
 
 
@@ -240,6 +299,8 @@ def main():
     cola = Queue()
     terminar = Event()
 
+    iniciar_mqtt()
+
     def led_coche(pin):
         return LED(pin, active_high=COCHE_ACTIVE_HIGH, initial_value=False)
 
@@ -258,8 +319,13 @@ def main():
         "A": Button(GPIO_PULSADOR_A, pull_up=PULSADOR_PULL_UP, bounce_time=0.05),
         "B": Button(GPIO_PULSADOR_B, pull_up=PULSADOR_PULL_UP, bounce_time=0.05),
     }
+
+    def al_pulsar(lado):
+        cola.put(("PULSADOR", lado, time.monotonic()))
+        publicar(TOPIC_PULSADOR, {"lado": lado})   # la web cuenta todas, también las ignoradas
+
     for lado, boton in pulsadores.items():
-        boton.when_pressed = lambda lado=lado: cola.put(("PULSADOR", lado, time.monotonic()))
+        boton.when_pressed = lambda lado=lado: al_pulsar(lado)
 
     sem = Semaforo(coches, peatones)
 
@@ -284,6 +350,7 @@ def main():
         for b in pulsadores.values():
             b.close()
         log("GPIO liberados.")
+        cerrar_mqtt()
 
 
 if __name__ == "__main__":
