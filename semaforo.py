@@ -17,32 +17,30 @@ from gpiozero import LED, Button
 
 import visor_wc
 
-# ----------------------------------------------------------------------
-# Pines (BCM). >>> CÁMBIALOS por los de tu montaje <<<
-# ----------------------------------------------------------------------
-# Semáforo de coches = un LED RGB de ánodo común: se enciende con 0 (active_high=False)
-#   verde = verde ON, rojo OFF | rojo = rojo ON, verde OFF | amarillo = ambos ON
-GPIO_LED_R_A, GPIO_LED_V_A = 17, 27      # coches lado A
-GPIO_LED_R_B, GPIO_LED_V_B = 5, 6        # coches lado B
+# Semaforos de coches: LEDs anodo común (se enciende con 0)
+GPIO_LED_R_A, GPIO_LED_V_A = 26, 24      # coches lado A
+GPIO_LED_R_B, GPIO_LED_V_B = 6, 23        # coches lado B
 # Semáforo de peatones: LEDs normales (se enciende con 1)
-GPIO_LED_PR_A, GPIO_LED_PV_A = 22, 23    # peatones lado A
-GPIO_LED_PR_B, GPIO_LED_PV_B = 13, 19    # peatones lado B
-# Pulsadores de peatones (uno por lado)
-GPIO_PULSADOR_A = 24
-GPIO_PULSADOR_B = 26
+GPIO_LED_PR_A, GPIO_LED_PV_A = 27, 22    # peatones lado A
+GPIO_LED_PR_B, GPIO_LED_PV_B = 16, 5    # peatones lado B
+# Pulsadores de peatones
+GPIO_PULSADOR_A = 17
+GPIO_PULSADOR_B = 25
 
 COCHE_ACTIVE_HIGH = False    # ánodo común -> se enciende con 0
 PEATON_ACTIVE_HIGH = True
 PULSADOR_PULL_UP = False     # False = resistencia pull-down externa (como en tu borrador)
 
-# ----------------------------------------------------------------------
-# Tiempos (segundos)
-# ----------------------------------------------------------------------
-VERDE_S = 30           # duración del verde con tráfico normal
-MIN_VERDE_S = 5        # un verde nunca dura menos de esto
+
+VERDE_S = 30           # antes de esto solo cambia por pulsación; después, si hay coche enfrente
+MIN_VERDE_S = 5        # un verde nunca dura menos de esto (ni siquiera con pulsación)
 AMARILLO_S = 2
 TODO_ROJO_S = 1        # margen con los dos lados en rojo
 TIMEOUT_LATIDO_S = 3   # si el control no da señales de vida, modo seguro
+
+
+PARPADEOS = 3          # nº de parpadeos
+PARPADEO_S = 0.4       # tiempo apagado y tiempo encendido de cada parpadeo
 
 # ----------------------------------------------------------------------
 # MQTT (Mosquitto en la propia Pi)
@@ -105,7 +103,7 @@ class Semaforo:
 
     # (rojo, verde) de cada color
     COCHE = {"verde": (False, True), "amarillo": (True, True), "rojo": (True, False)}
-    PEATON = {"verde": (False, True), "rojo": (True, False)}
+    PEATON = {"verde": (False, True), "rojo": (True, False), "apagado": (False, False)}
 
     def __init__(self, coches, peatones):
         # coches / peatones = {"A": {"rojo": LED, "verde": LED}, "B": {...}}
@@ -142,7 +140,8 @@ class Semaforo:
         publicar(TOPIC_SEMAFOROS, snap, retain=True)
         log(resumen)
 
-    def poner_peaton(self, lado, color):
+    def poner_peaton(self, lado, color, silencioso=False):
+        """silencioso=True no escribe en el log (se usa en el parpadeo para no llenarlo)."""
         with self.lock:
             if self.modo_seguro:
                 return
@@ -151,7 +150,8 @@ class Semaforo:
             resumen = self._resumen()
             snap = self._snapshot()
         publicar(TOPIC_SEMAFOROS, snap, retain=True)
-        log(resumen)
+        if not silencioso:
+            log(resumen)
 
     def hay_conflicto(self):
         """Verde (o amarillo) en los dos lados, o peatón y coches del mismo lado en verde."""
@@ -188,9 +188,7 @@ def vigilante(sem, terminar):
             sem.forzar_seguro("el control no responde")
 
 
-# ----------------------------------------------------------------------
-# Lógica de control
-# ----------------------------------------------------------------------
+
 def esperar(sem, terminar, segundos):
     """Espera segundos dando señal de vida al vigilante."""
     fin = time.monotonic() + segundos
@@ -200,6 +198,18 @@ def esperar(sem, terminar, segundos):
         if restante <= 0:
             return
         terminar.wait(min(0.05, restante))
+
+
+def parpadear_peaton(sem, terminar, lado):
+    """El verde de peatones parpadea PARPADEOS veces y queda encendido al terminar."""
+    log(f"Peatones {lado}: verde parpadeando, va a cambiar a rojo")
+    for _ in range(PARPADEOS):
+        if terminar.is_set() or sem.modo_seguro:
+            return
+        sem.poner_peaton(lado, "apagado", silencioso=True)
+        esperar(sem, terminar, PARPADEO_S)
+        sem.poner_peaton(lado, "verde", silencioso=True)
+        esperar(sem, terminar, PARPADEO_S)
 
 
 def recoger_pulsaciones(cola, verde):
@@ -225,18 +235,16 @@ def motivo_cambio(t, verde, coches, peaton):
     """Devuelve el motivo para ceder el verde al otro lado, o None si sigue en verde.
 
     - Nunca antes de MIN_VERDE_S.
-    - Petición = coche esperando en el otro lado o peatón pulsando.
-    - Con 30 s cumplidos y petición: cambia. Sin petición: se queda en verde.
-    - Antes de 30 s: salta la cuenta solo si hay petición y nadie usa el verde.
+    - Antes de VERDE_S: solo cambia si un peatón ha pulsado.
+    - Con VERDE_S cumplidos: cambia si hay un coche esperando en el lado contrario
+      (o si hay una pulsación pendiente).
     """
     if t < MIN_VERDE_S:
         return None
-    if not (coches[otro_lado(verde)] or peaton):
-        return None
-    if t >= VERDE_S:
-        return f"{VERDE_S} s cumplidos con petición"
-    if not coches[verde]:
-        return "nadie usa el verde y hay petición"
+    if peaton:
+        return "pulsación de peatón"
+    if t >= VERDE_S and coches[otro_lado(verde)]:
+        return f"{VERDE_S} s cumplidos y coche esperando en el lado {otro_lado(verde)}"
     return None
 
 
@@ -282,7 +290,8 @@ def ciclo(sem, detector, cola, terminar):
         if terminar.is_set() or sem.modo_seguro:
             break
 
-        # --- Transición segura: peatones rojo -> amarillo -> rojo -> margen ---
+        # --- Transición segura: peatones parpadean -> rojo -> amarillo -> rojo -> margen ---
+        parpadear_peaton(sem, terminar, otro)
         sem.poner_peaton(otro, "rojo")
         sem.poner_coche(verde, "amarillo")
         esperar(sem, terminar, AMARILLO_S)
@@ -292,9 +301,7 @@ def ciclo(sem, detector, cola, terminar):
         verde = otro
 
 
-# ----------------------------------------------------------------------
-# Main
-# ----------------------------------------------------------------------
+
 def main():
     cola = Queue()
     terminar = Event()
